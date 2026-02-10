@@ -1,4 +1,4 @@
-﻿//Copyright 2019 Microsoft
+//Copyright 2019 Microsoft
 
 //Licensed under the Apache License, Version 2.0 (the "License");
 //you may not use this file except in compliance with the License.
@@ -15,43 +15,47 @@
 using System;
 using System.Net.Http;
 using System.Text;
-using System.Text.Json;
-using System.Text.Json.Serialization;
-using Polly;
-using Polly.Retry;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Converters;
+using Newtonsoft.Json.Serialization;
 
-namespace AzureSearchBackupRestoreIndex;
-
-public class AzureSearchHelper
+namespace AzureSearchBackupRestoreIndex
 {
-    // Azure AI Search requires that we use at least the API version "2024-03-01-Preview" to access all index features.
-    // Hence, this API version string is used for requests to Azure AI Search.
-    private const string ApiVersionString = "api-version=2024-03-01-Preview";
-
-    private static readonly JsonSerializerOptions JsonOptions;
-
-    // Retry policy to improve document migration resilience
-    // AI Search may fail to process large batches
-    private static readonly AsyncRetryPolicy<HttpResponseMessage> RetryPolicy = Policy
-            .HandleResult<HttpResponseMessage>(r => !r.IsSuccessStatusCode)
-            .Or<Exception>()
-            .WaitAndRetryAsync(4, retryAttempt => TimeSpan.FromSeconds(Math.Pow(2, retryAttempt)));
-
-    static AzureSearchHelper()
+    public class AzureSearchHelper
     {
-        JsonOptions = new JsonSerializerOptions { };
+        // Available versions: https://learn.microsoft.com/en-us/rest/api/searchservice/search-service-api-versions
+        public const string ApiVersionString = "api-version=2024-03-01-Preview";
 
-        JsonOptions.Converters.Add(new JsonStringEnumConverter());
-    }
+        private static readonly JsonSerializerSettings _jsonSettings;
 
-    public static HttpResponseMessage SendSearchRequest(HttpClient client, HttpMethod method, Uri uri, string json = null)
-    {
-        UriBuilder builder = new UriBuilder(uri);
-        string separator = string.IsNullOrWhiteSpace(builder.Query) ? string.Empty : "&";
-        builder.Query = builder.Query.TrimStart('?') + separator + ApiVersionString;
-
-        HttpResponseMessage response = RetryPolicy.ExecuteAsync(async () =>
+        static AzureSearchHelper()
         {
+            _jsonSettings = new JsonSerializerSettings
+            {
+                Formatting = Formatting.Indented, // for readability, change to None for compactness
+                ContractResolver = new CamelCasePropertyNamesContractResolver(),
+                DateTimeZoneHandling = DateTimeZoneHandling.Utc
+            };
+
+            _jsonSettings.Converters.Add(new StringEnumConverter());
+        }
+
+        public static string SerializeJson(object value)
+        {
+            return JsonConvert.SerializeObject(value, _jsonSettings);
+        }
+
+        public static T? DeserializeJson<T>(string json)
+        {
+            return JsonConvert.DeserializeObject<T>(json, _jsonSettings);
+        }
+
+        public static HttpResponseMessage SendSearchRequest(HttpClient client, HttpMethod method, Uri uri, string? json = null)
+        {
+            UriBuilder builder = new UriBuilder(uri);
+            string separator = string.IsNullOrWhiteSpace(builder.Query) ? string.Empty : "&";
+            builder.Query = builder.Query.TrimStart('?') + separator + ApiVersionString;
+
             var request = new HttpRequestMessage(method, builder.Uri);
 
             if (json != null)
@@ -59,18 +63,16 @@ public class AzureSearchHelper
                 request.Content = new StringContent(json, Encoding.UTF8, "application/json");
             }
 
-            return await client.SendAsync(request);
-        }).GetAwaiter().GetResult();
+            return client.SendAsync(request).Result;
+        }
 
-        return response;
-    }
-
-    public static void EnsureSuccessfulSearchResponse(HttpResponseMessage response)
-    {
-        if (!response.IsSuccessStatusCode)
+        public static void EnsureSuccessfulSearchResponse(HttpResponseMessage response)
         {
-            string error = response.Content?.ReadAsStringAsync().Result;
-            throw new Exception("Search request failed: " + error);
+            if (!response.IsSuccessStatusCode)
+            {
+                string? error = response.Content == null ? null : response.Content.ReadAsStringAsync().Result;
+                throw new Exception("Search request failed: " + error);
+            }
         }
     }
 }
